@@ -5,15 +5,17 @@ import SwiftUI
 private enum PortfolioSubTab: String, CaseIterable, Identifiable {
     case positions
     case orders
+    case history
     case balances
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .positions: return "合约仓位"
-        case .orders: return "当前委托"
-        case .balances: return "账户余额"
+        case .positions: return "仓位"
+        case .orders: return "委托"
+        case .history: return "历史"
+        case .balances: return "余额"
         }
     }
 }
@@ -25,6 +27,7 @@ struct PortfolioView: View {
     let settings: AppSettings
     let onOpenAccountSettings: () -> Void
     let onOpenAlertSettings: () -> Void
+    var onOpenAISettings: () -> Void = {}
     let onSelectPositionAsset: (CryptoAsset) -> Void
     let onShowToast: (String) -> Void
 
@@ -32,6 +35,9 @@ struct PortfolioView: View {
     @State private var subTab: PortfolioSubTab = .positions
     @State private var closingPosition: AccountPositionItem?
     @State private var tpslPosition: AccountPositionItem?
+    @State private var trailingStopPosition: AccountPositionItem?
+    @State private var reversePositionTarget: AccountPositionItem?
+    @State private var isConfirmingPanicAll = false
 
     // 快速添加余额提醒 Sheet
     @State private var isShowingAddBalanceAlert = false
@@ -76,6 +82,31 @@ struct PortfolioView: View {
             ) { msg in
                 onShowToast(msg)
             }
+        }
+        .sheet(item: $trailingStopPosition) { pos in
+            TrailingStopSheet(position: pos, tradingStore: tradingStore) { msg in
+                onShowToast(msg)
+            }
+        }
+        .sheet(item: $reversePositionTarget) { pos in
+            ReversePositionSheet(position: pos, settings: settings, tradingStore: tradingStore) { msg in
+                onShowToast(msg)
+            }
+        }
+        .alert("确认紧急一键全平？", isPresented: $isConfirmingPanicAll) {
+            Button("取消", role: .cancel) {}
+            Button("确认全平与撤全单", role: .destructive) {
+                Task {
+                    do {
+                        let res = try await tradingStore.panicCloseAll(accountID: selectedAccountID)
+                        onShowToast("已紧急平仓 \(res.closedPositions) 个，撤单 \(res.cancelledOrders) 笔")
+                    } catch {
+                        onShowToast(error.localizedDescription)
+                    }
+                }
+            }
+        } message: {
+            Text("将先撤销当前筛选范围内全部 OKX 挂单与止盈止损单，再以市价全平全部 OKX 持仓，请谨慎确认。")
         }
     }
 
@@ -162,6 +193,14 @@ struct PortfolioView: View {
                         settings: settings,
                         onShowToast: onShowToast
                     )
+                } else if subTab == .history {
+                    PositionHistorySectionView(
+                        tradingStore: tradingStore,
+                        selectedAccountID: selectedAccountID,
+                        settings: settings,
+                        onOpenAISettings: onOpenAISettings,
+                        onShowToast: onShowToast
+                    )
                 } else {
                     balancesListSection
                 }
@@ -229,6 +268,26 @@ struct PortfolioView: View {
                 .help(portfolio.hideAmounts ? "显示金额" : "隐藏金额（防窥）")
 
                 Spacer()
+
+                if tradingStore.config.tradingEnabled &&
+                    (portfolio.positions(accountID: selectedAccountID).contains(where: { $0.exchange == .okx }) || tradingStore.totalOpenOrderCount > 0) {
+                    Button {
+                        isConfirmingPanicAll = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "bolt.shield.fill")
+                                .font(.system(size: 10))
+                            Text("一键全平")
+                                .font(.system(size: 10.5, weight: .bold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(MarketColors.red, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("紧急撤销全部 OKX 挂单并市价平掉全部 OKX 持仓")
+                }
 
                 Button {
                     prepareBalanceAlert(scopeKey: selectedAccountID.map { "account:\($0.uuidString)" } ?? "total", currency: "USDT", suggestedValue: totalEquity)
@@ -330,20 +389,42 @@ struct PortfolioView: View {
     @ViewBuilder
     private var activeRiskAlertsBannerIfNeeded: some View {
         if riskEngine.activePortfolioRisks.isEmpty == false {
+            let okxPositions = portfolio.positions(accountID: selectedAccountID).filter { $0.exchange == .okx }
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(riskEngine.activePortfolioRisks) { risk in
                     let color: Color = risk.severity == .critical ? MarketColors.red : .orange
-                    HStack(alignment: .top, spacing: 7) {
-                        Image(systemName: risk.severity == .critical ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(color)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(risk.title)
-                                .font(.caption.weight(.semibold))
+                    let matchedPos = okxPositions.first { risk.title.contains($0.displayPair) }
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .top, spacing: 7) {
+                            Image(systemName: risk.severity == .critical ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
+                                .font(.caption)
                                 .foregroundStyle(color)
-                            Text(risk.detail)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(risk.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(color)
+                                Text(risk.detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if tradingStore.config.tradingEnabled, let pos = matchedPos {
+                            HStack(spacing: 6) {
+                                Button("快捷平仓/减仓") {
+                                    closingPosition = pos
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(MarketColors.red)
+                                .controlSize(.mini)
+
+                                Button("立即设止损") {
+                                    tpslPosition = pos
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                            .padding(.leading, 20)
                         }
                     }
                 }
@@ -389,6 +470,7 @@ struct PortfolioView: View {
                     let count: Int = switch tab {
                     case .positions: portfolio.positions(accountID: selectedAccountID).count
                     case .orders: tradingStore.pendingOrders(accountID: selectedAccountID).count + tradingStore.algoOrders(accountID: selectedAccountID).count
+                    case .history: tradingStore.positionHistory(accountID: selectedAccountID).count
                     case .balances: portfolio.balances(accountID: selectedAccountID).count
                     }
                     Button {
@@ -397,6 +479,8 @@ struct PortfolioView: View {
                         }
                         if tab == .orders {
                             Task { await tradingStore.refreshOrders() }
+                        } else if tab == .history {
+                            Task { await tradingStore.refreshPositionHistory() }
                         }
                     } label: {
                         Text("\(tab.label) (\(count))")
@@ -464,6 +548,12 @@ struct PortfolioView: View {
                         },
                         onTPSL: {
                             tpslPosition = position
+                        },
+                        onTrailingStop: {
+                            trailingStopPosition = position
+                        },
+                        onReverse: {
+                            reversePositionTarget = position
                         }
                     )
                 }
@@ -665,6 +755,8 @@ private struct PositionCardView: View {
     let onTap: () -> Void
     let onClose: () -> Void
     let onTPSL: () -> Void
+    let onTrailingStop: () -> Void
+    let onReverse: () -> Void
 
     @State private var isHovering = false
 
@@ -751,19 +843,38 @@ private struct PositionCardView: View {
 
             if canTrade {
                 Divider().opacity(0.5)
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Button(action: onTPSL) {
-                        Label(algos.isEmpty ? "设止盈止损" : "改止盈止损", systemImage: "scope")
-                            .font(.system(size: 11, weight: .medium))
+                        Text(algos.isEmpty ? "止盈止损" : "改TP/SL")
+                            .font(.system(size: 10.5, weight: .medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
+                    Button(action: onTrailingStop) {
+                        Text("追踪止损")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button(action: onReverse) {
+                        Text("反手")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+                    .controlSize(.small)
+
                     Button(action: onClose) {
-                        Label("平仓", systemImage: "xmark.circle.fill")
-                            .font(.system(size: 11, weight: .semibold))
+                        Text("平仓")
+                            .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
                     }

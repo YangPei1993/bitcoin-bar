@@ -155,6 +155,7 @@ struct ContentView: View {
                             settings: settings,
                             onOpenAccountSettings: { openSettings(.accounts) },
                             onOpenAlertSettings: { openSettings(.alerts) },
+                            onOpenAISettings: { openSettings(.ai) },
                             onSelectPositionAsset: { asset in
                                 openDetail(for: asset)
                             },

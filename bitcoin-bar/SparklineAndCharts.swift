@@ -90,6 +90,8 @@ struct InteractiveMarketChart: View {
 
     @State private var chartStyle: DetailChartStyle = .candle
     @State private var showMA = true
+    @State private var showEMA = false
+    @State private var showBOLL = false
     @State private var showOverlayLines = true
     @State private var visibleCount = 56
     @State private var trailingOffset = 0
@@ -168,6 +170,12 @@ struct InteractiveMarketChart: View {
                 }
                 .buttonStyle(.plain)
                 .help("显示/隐藏 MA7 与 MA25 均线")
+
+                indicatorChip(title: "EMA", color: .cyan, isOn: showEMA) { showEMA.toggle() }
+                    .help("显示/隐藏 EMA7 与 EMA25 指数均线")
+
+                indicatorChip(title: "BOLL", color: .indigo, isOn: showBOLL) { showBOLL.toggle() }
+                    .help("显示/隐藏 BOLL(20, 2) 布林带")
             }
 
             if overlayLines.isEmpty == false {
@@ -234,6 +242,24 @@ struct InteractiveMarketChart: View {
         }
     }
 
+    private func indicatorChip(title: String, color: Color, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Circle().fill(color).frame(width: 4.5, height: 4.5)
+                Text(title)
+                    .font(.system(size: 10.5, weight: .medium))
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(isOn ? color.opacity(0.16) : Color.clear)
+            )
+            .foregroundStyle(isOn ? color : Color.secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: 十字光标 OHLCV 信息条
 
     private var crosshairHUD: some View {
@@ -281,6 +307,9 @@ struct InteractiveMarketChart: View {
         let series = visibleKlines
         let ma7Series = showMA && chartStyle == .candle ? movingAveragePoints(period: 7) : []
         let ma25Series = showMA && chartStyle == .candle ? movingAveragePoints(period: 25) : []
+        let ema7Series = showEMA && chartStyle == .candle ? emaPoints(period: 7) : []
+        let ema25Series = showEMA && chartStyle == .candle ? emaPoints(period: 25) : []
+        let bollSeries = showBOLL && chartStyle == .candle ? bollingerPoints(period: 20, multiplier: 2.0) : []
         let areaTrendColor: Color = {
             guard let first = series.first, let last = series.last else { return settings.upColor }
             return last.close >= first.close ? settings.upColor : settings.downColor
@@ -325,6 +354,59 @@ struct InteractiveMarketChart: View {
                     )
                     .foregroundStyle(Color.purple.opacity(0.8))
                     .lineStyle(StrokeStyle(lineWidth: 1.1))
+                }
+
+                ForEach(ema7Series) { item in
+                    LineMark(
+                        x: .value("时间", item.time),
+                        y: .value("EMA7", item.value),
+                        series: .value("均线", "EMA7")
+                    )
+                    .foregroundStyle(Color.cyan.opacity(0.9))
+                    .lineStyle(StrokeStyle(lineWidth: 1.1))
+                }
+
+                ForEach(ema25Series) { item in
+                    LineMark(
+                        x: .value("时间", item.time),
+                        y: .value("EMA25", item.value),
+                        series: .value("均线", "EMA25")
+                    )
+                    .foregroundStyle(Color.pink.opacity(0.85))
+                    .lineStyle(StrokeStyle(lineWidth: 1.1))
+                }
+
+                ForEach(bollSeries) { item in
+                    AreaMark(
+                        x: .value("时间", item.time),
+                        yStart: .value("BOLL下", item.lower),
+                        yEnd: .value("BOLL上", item.upper)
+                    )
+                    .foregroundStyle(Color.indigo.opacity(0.08))
+
+                    LineMark(
+                        x: .value("时间", item.time),
+                        y: .value("BOLL上", item.upper),
+                        series: .value("布林", "BOLL_UP")
+                    )
+                    .foregroundStyle(Color.indigo.opacity(0.7))
+                    .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [3, 2]))
+
+                    LineMark(
+                        x: .value("时间", item.time),
+                        y: .value("BOLL中", item.middle),
+                        series: .value("布林", "BOLL_MID")
+                    )
+                    .foregroundStyle(Color.indigo.opacity(0.85))
+                    .lineStyle(StrokeStyle(lineWidth: 0.9))
+
+                    LineMark(
+                        x: .value("时间", item.time),
+                        y: .value("BOLL下", item.lower),
+                        series: .value("布林", "BOLL_LOW")
+                    )
+                    .foregroundStyle(Color.indigo.opacity(0.7))
+                    .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [3, 2]))
                 }
             } else {
                 ForEach(series) { point in
@@ -569,9 +651,14 @@ struct InteractiveMarketChart: View {
     }
 
     private var yDomain: ClosedRange<Double> {
-        guard let minVal = visibleKlines.map(\.low).min(),
-              let maxVal = visibleKlines.map(\.high).max() else {
+        guard var minVal = visibleKlines.map(\.low).min(),
+              var maxVal = visibleKlines.map(\.high).max() else {
             return 0...1
+        }
+        if showBOLL && chartStyle == .candle {
+            let boll = bollingerPoints(period: 20, multiplier: 2.0)
+            if let bMin = boll.map(\.lower).min() { minVal = min(minVal, bMin) }
+            if let bMax = boll.map(\.upper).max() { maxVal = max(maxVal, bMax) }
         }
         let span = max(maxVal - minVal, maxVal * 0.0005, 0.00000001)
         let padding = span * 0.10
@@ -616,6 +703,54 @@ struct InteractiveMarketChart: View {
             if idx >= period - 1 && range.contains(idx) {
                 points.append(MAPoint(time: klines[idx].openTime, value: windowSum / Double(period)))
             }
+        }
+        return points
+    }
+
+    private struct BollPoint: Identifiable {
+        let time: Date
+        let upper: Double
+        let middle: Double
+        let lower: Double
+        var id: Date { time }
+    }
+
+    private func emaPoints(period: Int) -> [MAPoint] {
+        guard klines.count >= period else { return [] }
+        let range = visibleRange
+        let alpha = 2.0 / Double(period + 1)
+        var ema = klines.prefix(period).map(\.close).reduce(0, +) / Double(period)
+        var points: [MAPoint] = []
+
+        for idx in (period - 1)..<klines.count {
+            if idx >= period {
+                ema = alpha * klines[idx].close + (1.0 - alpha) * ema
+            }
+            if range.contains(idx) {
+                points.append(MAPoint(time: klines[idx].openTime, value: ema))
+            }
+        }
+        return points
+    }
+
+    private func bollingerPoints(period: Int, multiplier: Double) -> [BollPoint] {
+        guard klines.count >= period else { return [] }
+        let range = visibleRange
+        var points: [BollPoint] = []
+        for idx in (period - 1)..<klines.count where range.contains(idx) {
+            let slice = klines[(idx - period + 1)...idx]
+            let mean = slice.reduce(0.0) { $0 + $1.close } / Double(period)
+            let variance = slice.reduce(0.0) { acc, pt in
+                let diff = pt.close - mean
+                return acc + diff * diff
+            } / Double(period)
+            let std = sqrt(max(variance, 0))
+            points.append(BollPoint(
+                time: klines[idx].openTime,
+                upper: mean + multiplier * std,
+                middle: mean,
+                lower: mean - multiplier * std
+            ))
         }
         return points
     }

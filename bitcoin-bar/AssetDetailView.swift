@@ -17,9 +17,18 @@ struct AssetDetailView: View {
     let onOpenTradingSettings: () -> Void
     let onShowToast: (String) -> Void
 
-    @State private var quickOrderSide: TradeOrderSide?
+    private struct QuickOrderLaunch: Identifiable {
+        let id = UUID()
+        let side: TradeOrderSide
+        let orderType: TradeOrderType
+        let limitPrice: Double?
+    }
+
+    @State private var quickOrderLaunch: QuickOrderLaunch?
     @State private var closingPosition: AccountPositionItem?
     @State private var tpslPosition: AccountPositionItem?
+    @State private var trailingStopPosition: AccountPositionItem?
+    @State private var reversePositionTarget: AccountPositionItem?
     @State private var isShowingAddAlert = false
     @State private var alertDirection: PriceAlertDirection = .above
     @State private var alertPriceInput = ""
@@ -118,9 +127,19 @@ struct AssetDetailView: View {
                         settings: settings,
                         onClosePosition: { closingPosition = $0 },
                         onEditTPSL: { tpslPosition = $0 },
+                        onTrailingStop: { trailingStopPosition = $0 },
+                        onReversePosition: { reversePositionTarget = $0 },
                         onShowToast: onShowToast
                     )
                     chartCard
+                    ContractMarketDepthCard(
+                        asset: asset,
+                        tradingStore: tradingStore,
+                        settings: settings,
+                        onTapOrderBookPrice: { price, side in
+                            quickOrderLaunch = QuickOrderLaunch(side: side, orderType: .limit, limitPrice: price)
+                        }
+                    )
                     quickAlertCard
                     aiAnalysisCard
                 }
@@ -128,13 +147,15 @@ struct AssetDetailView: View {
             }
             .scrollIndicators(.hidden)
         }
-        .sheet(item: $quickOrderSide) { side in
+        .sheet(item: $quickOrderLaunch) { launch in
             QuickOrderSheet(
                 asset: asset,
                 referencePrice: quote?.price ?? 0,
                 settings: settings,
                 tradingStore: tradingStore,
-                initialSide: side,
+                initialSide: launch.side,
+                initialOrderType: launch.orderType,
+                initialLimitPrice: launch.limitPrice,
                 onOpenTradingSettings: onOpenTradingSettings,
                 onOrderSucceeded: { msg in onShowToast(msg) }
             )
@@ -151,6 +172,16 @@ struct AssetDetailView: View {
                 settings: settings,
                 tradingStore: tradingStore
             ) { msg in
+                onShowToast(msg)
+            }
+        }
+        .sheet(item: $trailingStopPosition) { pos in
+            TrailingStopSheet(position: pos, tradingStore: tradingStore) { msg in
+                onShowToast(msg)
+            }
+        }
+        .sheet(item: $reversePositionTarget) { pos in
+            ReversePositionSheet(position: pos, settings: settings, tradingStore: tradingStore) { msg in
                 onShowToast(msg)
             }
         }
@@ -176,7 +207,7 @@ struct AssetDetailView: View {
         HStack(spacing: 8) {
             if tradingStore.config.tradingEnabled {
                 Button {
-                    quickOrderSide = .buy
+                    quickOrderLaunch = QuickOrderLaunch(side: .buy, orderType: .market, limitPrice: nil)
                 } label: {
                     Label(TradeOrderSide.buy.label(for: asset.instrumentKind), systemImage: "arrow.up.right.circle.fill")
                         .font(.system(size: 12, weight: .bold))
@@ -187,7 +218,7 @@ struct AssetDetailView: View {
                 .tint(settings.upColor)
 
                 Button {
-                    quickOrderSide = .sell
+                    quickOrderLaunch = QuickOrderLaunch(side: .sell, orderType: .market, limitPrice: nil)
                 } label: {
                     Label(TradeOrderSide.sell.label(for: asset.instrumentKind), systemImage: "arrow.down.right.circle.fill")
                         .font(.system(size: 12, weight: .bold))
@@ -198,7 +229,7 @@ struct AssetDetailView: View {
                 .tint(settings.downColor)
             } else {
                 Button {
-                    quickOrderSide = .buy
+                    quickOrderLaunch = QuickOrderLaunch(side: .buy, orderType: .market, limitPrice: nil)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "lock.shield")
