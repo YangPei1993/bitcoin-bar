@@ -53,7 +53,7 @@ nonisolated struct PriceTickFlash: Equatable, Sendable {
 @MainActor
 @Observable
 final class MarketQuoteHub {
-    private static let maxSubscribedAssets = 60
+    private static let maxSubscribedAssets = 100
 
     private(set) var quotes: [String: CryptoQuote] = [:]
     private(set) var flashes: [String: PriceTickFlash] = [:]
@@ -66,6 +66,8 @@ final class MarketQuoteHub {
     @ObservationIgnored private var activeAssets: [CryptoAsset] = []
     @ObservationIgnored private var activeAssetIDs: [String] = []
     @ObservationIgnored private var pendingQuotes: [String: CryptoQuote] = [:]
+    /// 每个品种最近一次收到报价的本地时间，用于精准识别 WS 静默/漏推的掉队币种并定向补刷
+    @ObservationIgnored private var lastReceivedAt: [String: Date] = [:]
     @ObservationIgnored private var listeners: [(String, CryptoQuote) -> Void] = []
     @ObservationIgnored private var flashSequence = 0
 
@@ -150,8 +152,8 @@ final class MarketQuoteHub {
     // MARK: 需求合并与订阅调度
 
     private func recomputeActiveAssets() {
-        // 优先级：菜单栏 > 详情 > 价格提醒 > 悬浮窗 > 面板列表
-        let priorityOrder = ["menubar", "detail", "alerts", "floating", "panel"]
+        // 优先级：菜单栏 > 详情 > 当前面板列表 > 搜索结果 > 悬浮窗 > 价格提醒
+        let priorityOrder = ["menubar", "detail", "panel", "search", "floating", "alerts"]
         var merged: [CryptoAsset] = []
         var seen = Set<String>()
 
@@ -277,6 +279,7 @@ final class MarketQuoteHub {
         if connectionState != .live {
             connectionState = .live
         }
+        lastReceivedAt[assetID] = Date()
         pendingQuotes[assetID] = quote
         for listener in listeners {
             listener(assetID, quote)
@@ -303,6 +306,7 @@ final class MarketQuoteHub {
 
     private func applyBatch(_ batch: [String: CryptoQuote], notifyListeners: Bool) {
         var latestDate = lastUpdatedAt
+        let now = Date()
         for (assetID, newQuote) in batch {
             guard isQuoteConsistent(newQuote, for: assetID) else { continue }
             if let oldQuote = quotes[assetID], oldQuote.price != newQuote.price {
@@ -313,6 +317,7 @@ final class MarketQuoteHub {
                 )
             }
             quotes[assetID] = newQuote
+            lastReceivedAt[assetID] = now
             if let current = latestDate {
                 if newQuote.updatedAt > current { latestDate = newQuote.updatedAt }
             } else {
@@ -341,7 +346,9 @@ final class MarketQuoteHub {
         return true
     }
 
-    /// WS 未处于健康实时推送态时，每 8 秒执行一次 REST 批量轮询兜底
+    /// 兜底轮询与静默币种定向补刷：
+    /// - WS 非实时态：每 8 秒全量拉取快照
+    /// - WS 实时态：仅对超过 15 秒未收到推送的掉队/低频/交割品种定向补拉一次，平时零请求低耗电
     private func startFallbackPollLoop() {
         fallbackPollTask?.cancel()
         fallbackPollTask = Task { [weak self] in
@@ -349,10 +356,23 @@ final class MarketQuoteHub {
                 try? await Task.sleep(for: .seconds(8))
                 guard Task.isCancelled == false, let self else { return }
                 guard self.isNetworkAvailable,
-                      self.activeAssets.isEmpty == false,
-                      self.connectionState != .live else { continue }
+                      self.activeAssets.isEmpty == false else { continue }
 
-                let fetched = await self.service.fetchQuotes(for: self.activeAssets)
+                let targets: [CryptoAsset]
+                if self.connectionState != .live {
+                    targets = self.activeAssets
+                } else {
+                    let now = Date()
+                    targets = self.activeAssets.filter { asset in
+                        guard let received = self.lastReceivedAt[asset.id], self.quotes[asset.id] != nil else {
+                            return true
+                        }
+                        return now.timeIntervalSince(received) >= 15
+                    }
+                }
+
+                guard targets.isEmpty == false else { continue }
+                let fetched = await self.service.fetchQuotes(for: targets)
                 guard Task.isCancelled == false else { return }
                 if fetched.isEmpty == false {
                     self.applyBatch(fetched, notifyListeners: true)

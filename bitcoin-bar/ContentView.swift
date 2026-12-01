@@ -190,6 +190,7 @@ struct ContentView: View {
         }
         .onDisappear {
             hub.setDemand([], for: "panel")
+            hub.setDemand([], for: "search")
         }
         .onChange(of: selectedTab) { _, newTab in
             sortField = .defaultOrder
@@ -201,6 +202,12 @@ struct ContentView: View {
             } else {
                 syncPanelDemand()
             }
+        }
+        .onChange(of: sortField) { _, _ in
+            syncPanelDemand()
+        }
+        .onChange(of: sortAscending) { _, _ in
+            syncPanelDemand()
         }
         .onChange(of: watchlist.favoriteAssets) { _, _ in
             if selectedTab == .favorites { syncPanelDemand() }
@@ -221,11 +228,13 @@ struct ContentView: View {
             let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.isEmpty == false else {
                 await tickerStore.search("")
+                hub.setDemand([], for: "search")
                 return
             }
             try? await Task.sleep(for: .milliseconds(200))
             guard Task.isCancelled == false else { return }
             await tickerStore.search(trimmed)
+            hub.setDemand(Array(tickerStore.searchResults.prefix(30)), for: "search")
         }
         .sheet(item: $quickAlertAsset) { asset in
             quickAlertSheet(for: asset)
@@ -999,7 +1008,7 @@ struct ContentView: View {
     }
 
     private func syncPanelDemand() {
-        hub.setDemand(Array(rawTabAssets.prefix(30)), for: "panel")
+        hub.setDemand(Array(displayedAssets.prefix(60)), for: "panel")
     }
 
     private func openDetail(for asset: CryptoAsset) {
