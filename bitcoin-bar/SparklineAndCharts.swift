@@ -64,6 +64,16 @@ struct DayRangeBar: View {
     }
 }
 
+// MARK: - K 线交易参考线（持仓均价 / 强平 / 止盈止损 / 限价挂单）
+
+struct ChartTradeOverlayLine: Identifiable, Equatable {
+    let id: String
+    let label: String
+    let price: Double
+    let color: Color
+    let isDashed: Bool
+}
+
 // MARK: - 专业交互式行情图表（K 线 / 分时 / 均线 / 十字光标 / 缩放平移）
 
 struct InteractiveMarketChart: View {
@@ -75,10 +85,12 @@ struct InteractiveMarketChart: View {
     let isLoading: Bool
     let errorMessage: String?
     let settings: AppSettings
+    var overlayLines: [ChartTradeOverlayLine] = []
     let onRetry: () -> Void
 
     @State private var chartStyle: DetailChartStyle = .candle
     @State private var showMA = true
+    @State private var showOverlayLines = true
     @State private var visibleCount = 56
     @State private var trailingOffset = 0
     @State private var dragStartOffset = 0
@@ -156,6 +168,27 @@ struct InteractiveMarketChart: View {
                 }
                 .buttonStyle(.plain)
                 .help("显示/隐藏 MA7 与 MA25 均线")
+            }
+
+            if overlayLines.isEmpty == false {
+                Button {
+                    showOverlayLines.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle().fill(Color.accentColor).frame(width: 5, height: 5)
+                        Text("仓位线")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(showOverlayLines ? Color.accentColor.opacity(0.16) : Color.clear)
+                    )
+                    .foregroundStyle(showOverlayLines ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("在 K 线上显示/隐藏持仓均价、强平价、止盈止损与挂单线")
             }
 
             Spacer()
@@ -324,6 +357,28 @@ struct InteractiveMarketChart: View {
                 RuleMark(y: .value("最新价", last.close))
                     .foregroundStyle(Color.secondary.opacity(0.45))
                     .lineStyle(StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
+            }
+
+            // 持仓均价 / 预估强平 / 止盈止损 / 限价挂单参考线（仅渲染落在当前可视价格区间内的线，避免压扁 K 线）
+            if showOverlayLines {
+                ForEach(overlayLines.filter { yDomain.contains($0.price) }) { line in
+                    RuleMark(y: .value(line.label, line.price))
+                        .foregroundStyle(line.color.opacity(0.85))
+                        .lineStyle(
+                            line.isDashed
+                                ? StrokeStyle(lineWidth: 1.0, dash: [4, 3])
+                                : StrokeStyle(lineWidth: 1.1)
+                        )
+                        .annotation(position: .top, alignment: .leading, spacing: 2) {
+                            Text("\(line.label) \(MarketFormatter.price(line.price, includeSymbol: false))")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(line.color.opacity(0.88), in: Capsule())
+                        }
+                }
             }
 
             // 鼠标悬停十字光标

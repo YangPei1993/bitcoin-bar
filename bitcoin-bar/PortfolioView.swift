@@ -68,7 +68,12 @@ struct PortfolioView: View {
             }
         }
         .sheet(item: $tpslPosition) { pos in
-            TPSLSheet(position: pos, settings: settings, tradingStore: tradingStore) { msg in
+            TPSLSheet(
+                position: pos,
+                existingAlgos: tradingStore.algoOrders(for: pos),
+                settings: settings,
+                tradingStore: tradingStore
+            ) { msg in
                 onShowToast(msg)
             }
         }
@@ -447,6 +452,7 @@ struct PortfolioView: View {
                 ForEach(items) { position in
                     PositionCardView(
                         position: position,
+                        algos: tradingStore.algoOrders(for: position),
                         hideAmounts: portfolio.hideAmounts,
                         canTrade: tradingStore.config.tradingEnabled && position.exchange == .okx,
                         settings: settings,
@@ -652,6 +658,7 @@ struct PortfolioView: View {
 
 private struct PositionCardView: View {
     let position: AccountPositionItem
+    let algos: [OKXAlgoOrder]
     let hideAmounts: Bool
     let canTrade: Bool
     let settings: AppSettings
@@ -738,11 +745,15 @@ private struct PositionCardView: View {
             .buttonStyle(.plain)
             .help("点击查看该合约 K 线详情")
 
+            if position.exchange == .okx {
+                PositionTPSLBadgeRow(algos: algos, canEdit: canTrade, onTapEdit: onTPSL)
+            }
+
             if canTrade {
                 Divider().opacity(0.5)
                 HStack(spacing: 8) {
                     Button(action: onTPSL) {
-                        Label("止盈止损", systemImage: "scope")
+                        Label(algos.isEmpty ? "设止盈止损" : "改止盈止损", systemImage: "scope")
                             .font(.system(size: 11, weight: .medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
