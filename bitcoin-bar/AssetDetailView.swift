@@ -712,11 +712,7 @@ struct AssetDetailView: View {
                 }
 
                 if let report = cachedReport {
-                    Text(report.content)
-                        .font(.system(size: 12))
-                        .lineSpacing(3)
-                        .foregroundStyle(.primary.opacity(0.9))
-                        .textSelection(.enabled)
+                    MarkdownReportView(markdown: report.content, baseFontSize: 12)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
